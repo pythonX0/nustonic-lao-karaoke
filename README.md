@@ -30,3 +30,17 @@ Open http://localhost:8000. For phones on the same Wi-Fi, use the computer's LAN
 
 ## Credit
 Powered by **Nustonic**.
+
+
+## Deploy online (Railway)
+
+1. Sign in to [Railway](https://railway.com/) with GitHub and create a new project from `pythonX0/nustonic-lao-karaoke`, branch `main`.
+2. Railway detects the repository's root `Dockerfile` and builds the app.
+3. In the service's **Settings → Volumes**, create a volume mounted at `/data`.
+4. In **Variables**, set `DATABASE_PATH=/data/karaoke.db`.
+5. In **Settings → Networking**, generate a public domain. Then set `PUBLIC_BASE_URL` to that exact HTTPS URL (without a trailing slash).
+6. Redeploy, open the public URL, and create a test room.
+
+Attach the volume before real use so SQLite data survives restarts. Railway's Free plan includes a monthly usage credit, services may sleep when idle, and the free volume is limited in size. It is suitable for testing, not a guarantee of always-on production service. Monitor usage and keep backups.
+
+See [Railway Free plan](https://docs.railway.com/pricing/free-plan) and [Railway volumes](https://docs.railway.com/volumes/reference) for current limits.
