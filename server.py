@@ -68,10 +68,10 @@ def host_check(code, token):
 def youtube_id(url: str) -> Optional[str]:
     import re
     value = url.strip()
-    patterns = [r"(?:youtube\\.com/watch\\?v=)([A-Za-z0-9_-]{11})",
-                r"(?:youtu\\.be/)([A-Za-z0-9_-]{11})",
-                r"(?:youtube\\.com/shorts/)([A-Za-z0-9_-]{11})",
-                r"(?:youtube\\.com/embed/)([A-Za-z0-9_-]{11})"]
+    patterns = [r"(?:youtube\.com/watch\?v=)([A-Za-z0-9_-]{11})",
+                r"(?:youtu\.be/)([A-Za-z0-9_-]{11})",
+                r"(?:youtube\.com/shorts/)([A-Za-z0-9_-]{11})",
+                r"(?:youtube\.com/embed/)([A-Za-z0-9_-]{11})"]
     for p in patterns:
         m = re.search(p, value)
         if m: return m.group(1)
