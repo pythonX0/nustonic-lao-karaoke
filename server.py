@@ -196,7 +196,7 @@ async def remove_song(code: str, data: HostAction):
 @app.post("/api/rooms/{code}/close")
 async def close_room(code: str, data: HostAction):
     host_check(code,data.token)
-    with db() as c: c.execute("UPDATE rooms SET active=0 WHERE code=%s",(code,))
+    with db() as c: c.execute("UPDATE rooms SET active=FALSE WHERE code=%s",(code,))
     await broadcast(code)
     return {"ok":True}
 
