@@ -2,7 +2,8 @@ import asyncio
 import json
 import os
 import secrets
-import sqlite3
+import psycopg
+from psycopg.rows import dict_row
 import string
 import time
 from contextlib import asynccontextmanager
@@ -14,25 +15,24 @@ from fastapi import FastAPI, HTTPException, Header, Request
 from fastapi.responses import HTMLResponse, StreamingResponse, Response
 from pydantic import BaseModel, Field
 
-DB_PATH = os.getenv("DATABASE_PATH", "./data/karaoke.db")
+DATABASE_URL = os.getenv("DATABASE_URL", "")
 PUBLIC_BASE_URL = os.getenv("PUBLIC_BASE_URL", "").rstrip("/")
-Path(DB_PATH).parent.mkdir(parents=True, exist_ok=True)
 listeners: dict[str, set[asyncio.Queue]] = {}
 
 def db():
-    conn = sqlite3.connect(DB_PATH)
-    conn.row_factory = sqlite3.Row
-    return conn
+    if not DATABASE_URL:
+        raise RuntimeError("DATABASE_URL environment variable is required")
+    return psycopg.connect(DATABASE_URL, row_factory=dict_row)
 
 def init_db():
     with db() as c:
         c.execute("""CREATE TABLE IF NOT EXISTS rooms (
             code TEXT PRIMARY KEY, name TEXT NOT NULL, host_token TEXT NOT NULL,
-            created REAL NOT NULL, active INTEGER NOT NULL DEFAULT 1)""")
+            created DOUBLE PRECISION NOT NULL, active BOOLEAN NOT NULL DEFAULT TRUE)""")
         c.execute("""CREATE TABLE IF NOT EXISTS songs (
-            id INTEGER PRIMARY KEY AUTOINCREMENT, room_code TEXT NOT NULL,
+            id BIGSERIAL PRIMARY KEY, room_code TEXT NOT NULL,
             title TEXT NOT NULL, video_id TEXT NOT NULL, guest TEXT NOT NULL,
-            created REAL NOT NULL, status TEXT NOT NULL DEFAULT 'queued')""")
+            created DOUBLE PRECISION NOT NULL, status TEXT NOT NULL DEFAULT 'queued')""")
 
 @asynccontextmanager
 async def lifespan(app):
@@ -43,14 +43,14 @@ app = FastAPI(title="Nustonic Lao Karaoke", lifespan=lifespan)
 
 def room_or_404(code):
     with db() as c:
-        r = c.execute("SELECT * FROM rooms WHERE code=? AND active=1", (code,)).fetchone()
+        r = c.execute("SELECT * FROM rooms WHERE code=%s AND active=TRUE", (code,)).fetchone()
     if not r:
         raise HTTPException(404, "ບໍ່ພົບຫ້ອງ ຫຼື ຫ້ອງຖືກປິດແລ້ວ")
     return r
 
 def song_rows(code):
     with db() as c:
-        rows = c.execute("SELECT id,title,video_id,guest,status FROM songs WHERE room_code=? AND status IN ('queued','playing') ORDER BY CASE status WHEN 'playing' THEN 0 ELSE 1 END, id", (code,)).fetchall()
+        rows = c.execute("SELECT id,title,video_id,guest,status FROM songs WHERE room_code=%s AND status IN ('queued','playing') ORDER BY CASE status WHEN 'playing' THEN 0 ELSE 1 END, id", (code,)).fetchall()
     return [dict(x) for x in rows]
 
 async def broadcast(code):
@@ -111,7 +111,7 @@ async def create_room(data: CreateRoom, request: Request):
     code = ''.join(secrets.choice(alphabet) for _ in range(6))
     token = secrets.token_urlsafe(32)
     with db() as c:
-        c.execute("INSERT INTO rooms(code,name,host_token,created) VALUES(?,?,?,?)", (code,data.name.strip(),token,time.time()))
+        c.execute("INSERT INTO rooms(code,name,host_token,created) VALUES(%s,%s,%s,%s)", (code,data.name.strip(),token,time.time()))
     base = PUBLIC_BASE_URL or str(request.base_url).rstrip("/")
     return {"code":code,"name":data.name,"host_token":token,"guest_url":f"{base}/r/{code}","host_url":f"{base}/host/{code}?token={token}"}
 
@@ -141,11 +141,11 @@ async def add_song(code: str, data: AddSong):
     vid = youtube_id(data.url)
     if not vid: raise HTTPException(400, "ລິ້ງ YouTube ບໍ່ຖືກຕ້ອງ")
     with db() as c:
-        count = c.execute("SELECT COUNT(*) FROM songs WHERE room_code=? AND status IN ('queued','playing')", (code,)).fetchone()[0]
+        count = c.execute("SELECT COUNT(*) AS count FROM songs WHERE room_code=%s AND status IN ('queued','playing')", (code,)).fetchone()["count"]
         if count >= 300: raise HTTPException(429, "ຄິວເພງເຕັມແລ້ວ")
-        cur = c.execute("INSERT INTO songs(room_code,title,video_id,guest,created) VALUES(?,?,?,?,?)",
+        cur = c.execute("INSERT INTO songs(room_code,title,video_id,guest,created) VALUES(%s,%s,%s,%s,%s) RETURNING id",
                         (code, f"YouTube • {vid}", vid, data.nickname.strip(), time.time()))
-        song_id = cur.lastrowid
+        song_id = cur.fetchone()["id"]
     await broadcast(code)
     return {"ok":True,"id":song_id}
 
@@ -169,9 +169,9 @@ async def events(code: str):
 async def skip_song(code: str, data: HostAction):
     host_check(code,data.token)
     with db() as c:
-        c.execute("UPDATE songs SET status='done' WHERE room_code=? AND status='playing'",(code,))
-        nxt = c.execute("SELECT id FROM songs WHERE room_code=? AND status='queued' ORDER BY id LIMIT 1",(code,)).fetchone()
-        if nxt: c.execute("UPDATE songs SET status='playing' WHERE id=?",(nxt["id"],))
+        c.execute("UPDATE songs SET status='done' WHERE room_code=%s AND status='playing'",(code,))
+        nxt = c.execute("SELECT id FROM songs WHERE room_code=%s AND status='queued' ORDER BY id LIMIT 1",(code,)).fetchone()
+        if nxt: c.execute("UPDATE songs SET status='playing' WHERE id=%s",(nxt["id"],))
     await broadcast(code)
     return {"songs":song_rows(code)}
 
@@ -179,9 +179,9 @@ async def skip_song(code: str, data: HostAction):
 async def start_next(code: str, data: HostAction):
     host_check(code,data.token)
     with db() as c:
-        c.execute("UPDATE songs SET status='done' WHERE room_code=? AND status='playing'",(code,))
-        nxt=c.execute("SELECT id FROM songs WHERE room_code=? AND status='queued' ORDER BY id LIMIT 1",(code,)).fetchone()
-        if nxt: c.execute("UPDATE songs SET status='playing' WHERE id=?",(nxt["id"],))
+        c.execute("UPDATE songs SET status='done' WHERE room_code=%s AND status='playing'",(code,))
+        nxt=c.execute("SELECT id FROM songs WHERE room_code=%s AND status='queued' ORDER BY id LIMIT 1",(code,)).fetchone()
+        if nxt: c.execute("UPDATE songs SET status='playing' WHERE id=%s",(nxt["id"],))
     await broadcast(code)
     return {"songs":song_rows(code)}
 
@@ -189,14 +189,14 @@ async def start_next(code: str, data: HostAction):
 async def remove_song(code: str, data: HostAction):
     host_check(code,data.token)
     if data.song_id is None: raise HTTPException(400,"song_id required")
-    with db() as c: c.execute("DELETE FROM songs WHERE id=? AND room_code=?",(data.song_id,code))
+    with db() as c: c.execute("DELETE FROM songs WHERE id=%s AND room_code=%s",(data.song_id,code))
     await broadcast(code)
     return {"songs":song_rows(code)}
 
 @app.post("/api/rooms/{code}/close")
 async def close_room(code: str, data: HostAction):
     host_check(code,data.token)
-    with db() as c: c.execute("UPDATE rooms SET active=0 WHERE code=?",(code,))
+    with db() as c: c.execute("UPDATE rooms SET active=0 WHERE code=%s",(code,))
     await broadcast(code)
     return {"ok":True}
 
