@@ -33,6 +33,8 @@ def init_db():
             id BIGSERIAL PRIMARY KEY, room_code TEXT NOT NULL,
             title TEXT NOT NULL, video_id TEXT NOT NULL, guest TEXT NOT NULL,
             created DOUBLE PRECISION NOT NULL, status TEXT NOT NULL DEFAULT 'queued')""")
+        c.execute("CREATE INDEX IF NOT EXISTS idx_songs_room_status_id ON songs(room_code, status, id)")
+        c.execute("CREATE INDEX IF NOT EXISTS idx_rooms_active_created ON rooms(active, created DESC)")
 
 @asynccontextmanager
 async def lifespan(app):
@@ -91,6 +93,15 @@ class HostAction(BaseModel):
     token: str
     song_id: Optional[int] = None
 
+@app.get("/health")
+async def health():
+    try:
+        with db() as c:
+            c.execute("SELECT 1")
+        return {"status": "ok", "database": "connected"}
+    except Exception:
+        raise HTTPException(503, "Database unavailable")
+
 @app.get("/", response_class=HTMLResponse)
 async def home():
     return HOME
@@ -141,6 +152,9 @@ async def add_song(code: str, data: AddSong):
     vid = youtube_id(data.url)
     if not vid: raise HTTPException(400, "ລິ້ງ YouTube ບໍ່ຖືກຕ້ອງ")
     with db() as c:
+        duplicate = c.execute("SELECT id FROM songs WHERE room_code=%s AND video_id=%s AND status IN ('queued','playing') LIMIT 1", (code, vid)).fetchone()
+        if duplicate:
+            raise HTTPException(409, "ເພງນີ້ມີຢູ່ໃນຄິວແລ້ວ")
         count = c.execute("SELECT COUNT(*) AS count FROM songs WHERE room_code=%s AND status IN ('queued','playing')", (code,)).fetchone()["count"]
         if count >= 300: raise HTTPException(429, "ຄິວເພງເຕັມແລ້ວ")
         cur = c.execute("INSERT INTO songs(room_code,title,video_id,guest,created) VALUES(%s,%s,%s,%s,%s) RETURNING id",
