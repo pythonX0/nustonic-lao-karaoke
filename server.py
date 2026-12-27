@@ -163,12 +163,12 @@ async def events(code: str):
             try:
                 current = json.dumps({"type":"queue","songs":song_rows(code)}, ensure_ascii=False)
                 if current != previous:
-                    yield "data: " + current + "\\n\\n"
+                    yield "data: " + current + "\n\n"
                     previous = current
                 else:
-                    yield "data: {\\"type\\":\\"ping\\"}\\n\\n"
+                    yield 'data: {"type":"ping"}\n\n'
             except HTTPException:
-                yield "event: room_closed\\ndata: {}\\n\\n"
+                yield 'event: room_closed\ndata: {}\n\n'
                 break
             await asyncio.sleep(3)
     return StreamingResponse(
