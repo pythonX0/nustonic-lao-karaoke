@@ -59,6 +59,19 @@ def host_check(code, token):
         raise HTTPException(403, "ສິດ Host ບໍ່ຖືກຕ້ອງ")
     return r
 
+def advance_queue(code):
+    # Serialize host skip/start actions per room to avoid two songs becoming "playing".
+    with db() as c:
+        c.execute("SELECT code FROM rooms WHERE code=%s AND active=TRUE FOR UPDATE", (code,))
+        c.execute("UPDATE songs SET status='done' WHERE room_code=%s AND status='playing'", (code,))
+        nxt = c.execute(
+            "SELECT id FROM songs WHERE room_code=%s AND status='queued' ORDER BY id LIMIT 1",
+            (code,)
+        ).fetchone()
+        if nxt:
+            c.execute("UPDATE songs SET status='playing' WHERE id=%s", (nxt["id"],))
+    return song_rows(code)
+
 def youtube_id(url: str) -> Optional[str]:
     import re
     value = url.strip()
@@ -179,21 +192,13 @@ async def events(code: str):
 
 @app.post("/api/rooms/{code}/skip")
 async def skip_song(code: str, data: HostAction):
-    host_check(code,data.token)
-    with db() as c:
-        c.execute("UPDATE songs SET status='done' WHERE room_code=%s AND status='playing'",(code,))
-        nxt = c.execute("SELECT id FROM songs WHERE room_code=%s AND status='queued' ORDER BY id LIMIT 1",(code,)).fetchone()
-        if nxt: c.execute("UPDATE songs SET status='playing' WHERE id=%s",(nxt["id"],))
-    return {"songs":song_rows(code)}
+    host_check(code, data.token)
+    return {"songs": advance_queue(code)}
 
 @app.post("/api/rooms/{code}/start-next")
 async def start_next(code: str, data: HostAction):
-    host_check(code,data.token)
-    with db() as c:
-        c.execute("UPDATE songs SET status='done' WHERE room_code=%s AND status='playing'",(code,))
-        nxt=c.execute("SELECT id FROM songs WHERE room_code=%s AND status='queued' ORDER BY id LIMIT 1",(code,)).fetchone()
-        if nxt: c.execute("UPDATE songs SET status='playing' WHERE id=%s",(nxt["id"],))
-    return {"songs":song_rows(code)}
+    host_check(code, data.token)
+    return {"songs": advance_queue(code)}
 
 @app.post("/api/rooms/{code}/remove")
 async def remove_song(code: str, data: HostAction):
@@ -214,7 +219,7 @@ GUEST = r"""<!doctype html><html lang="lo"><head><meta charset="utf-8"><meta nam
 const room='__ROOM__';const nick=document.querySelector('#nick');nick.value=localStorage.getItem('nustonicNick')||'';async function load(s){document.querySelector('#queue').innerHTML=s.length?s.map((x,i)=>'<div class="song"><span>'+(i+1)+'. '+esc(x.title)+'</span><small>'+esc(x.guest)+(x.status==='playing'?' · ກຳລັງຫຼິ້ນ':'')+'</small></div>').join(''):'<p class="muted">ຍັງບໍ່ມີເພງ — ເປັນຄົນທຳອິດເລີຍ!</p>'}function esc(s){return String(s).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]))}fetch('/api/rooms/'+room).then(r=>r.json()).then(d=>load(d.songs));new EventSource('/api/rooms/'+room+'/events').onmessage=e=>{let d=JSON.parse(e.data);if(d.songs)load(d.songs)};document.querySelector('#add').onclick=async()=>{let m=document.querySelector('#msg'),n=nick.value.trim(),u=document.querySelector('#url').value.trim();if(!n||!u){m.textContent='ກະລຸນາໃສ່ຊື່ ແລະ YouTube URL';return}let b=document.querySelector('#add');b.disabled=true;try{let r=await fetch('/api/rooms/'+room+'/songs',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({nickname:n,url:u})}),d=await r.json();if(!r.ok)throw Error(d.detail);localStorage.setItem('nustonicNick',n);document.querySelector('#url').value='';m.textContent='ເພີ່ມເພງສຳເລັດ!';}catch(e){m.textContent=e.message}b.disabled=false}</script></body></html>"""
 
 HOST = r"""<!doctype html><html lang="lo"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Karaoke Host</title><link rel="stylesheet" href="/style.css"><script src="https://www.youtube.com/iframe_api"></script></head><body><main class="host"><header class="hosthead"><div><div class="brand">NUSTONIC <span>♫</span></div><h1 id="roomName">ຫ້ອງ Karaoke</h1><p class="muted">ລະຫັດຫ້ອງ: __ROOM__</p></div><div class="qrbox"><img src="/api/rooms/__ROOM__/qr" alt="QR Code"><small>ສະແກນເພື່ອເພີ່ມເພງ</small></div></header><section class="playerbox"><div id="player"></div><div id="empty" class="empty">🎤<br>ພ້ອມຮ້ອງເພງແລ້ວບໍ?</div><div class="controls"><button id="play">▶ ຫຼິ້ນ</button><button class="secondary" id="pause">Ⅱ ພັກ</button><button class="secondary" id="skip">⏭ ຂ້າມເພງ</button></div></section><section class="panel"><div class="row"><h2>🎵 ລາຍການເພງ</h2><span id="count" class="pill">0 ເພງ</span></div><div id="queue"></div></section><footer>Powered by Nustonic</footer></main><script>
-const room='__ROOM__',token=new URLSearchParams(location.search).get('token');let player,ready=false,current=null,songs=[];function api(path,body={}){return fetch('/api/rooms/'+room+'/'+path,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({...body,token})}).then(async r=>{let d=await r.json();if(!r.ok)throw Error(d.detail);return d})}function render(){document.querySelector('#count').textContent=songs.length+' ເພງ';document.querySelector('#queue').innerHTML=songs.length?songs.map((s,i)=>'<div class="song"><span>'+(i+1)+'. '+esc(s.title)+'</span><small>'+esc(s.guest)+' <button class="tiny" onclick="removeSong('+s.id+')">ລຶບ</button></small></div>').join(''):'<p class="muted">ລໍຖ້າແຂກເພີ່ມເພງ…</p>';let now=songs.find(x=>x.status==='playing');if(now&&now.id!==current){current=now.id;if(ready){document.querySelector('#empty').style.display='none';player.loadVideoById(now.video_id)}}if(!now){current=null;document.querySelector('#empty').style.display='grid'}}function esc(s){return String(s).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]))}window.removeSong=id=>api('remove',{song_id:id}).catch(alert);function onYouTubeIframeAPIReady(){player=new YT.Player('player',{height:'100%',width:'100%',videoId:'',playerVars:{autoplay:1,controls:1,rel:0},events:{onReady:()=>{ready=true},onStateChange:e=>{if(e.data===YT.PlayerState.ENDED)api('start-next').catch(console.error)}}})}window.onYouTubeIframeAPIReady=onYouTubeIframeAPIReady;fetch('/api/rooms/'+room).then(r=>r.json()).then(d=>{document.querySelector('#roomName').textContent=d.name;songs=d.songs;render()});new EventSource('/api/rooms/'+room+'/events').onmessage=e=>{let d=JSON.parse(e.data);if(d.songs){songs=d.songs;render()}};document.querySelector('#play').onclick=()=>{let now=songs.find(x=>x.status==='playing');if(now&&ready)player.playVideo();else api('start-next').catch(alert)};document.querySelector('#pause').onclick=()=>{if(ready)player.pauseVideo()};document.querySelector('#skip').onclick=()=>api('skip').catch(alert)</script></body></html>"""
+const room='__ROOM__',token=new URLSearchParams(location.search).get('token');let player,ready=false,current=null,songs=[];function api(path,body={}){return fetch('/api/rooms/'+room+'/'+path,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({...body,token})}).then(async r=>{let d=await r.json();if(!r.ok)throw Error(d.detail);return d})}function render(){document.querySelector('#count').textContent=songs.length+' ເພງ';document.querySelector('#queue').innerHTML=songs.length?songs.map((s,i)=>'<div class="song"><span>'+(i+1)+'. '+esc(s.title)+'</span><small>'+esc(s.guest)+' <button class="tiny" onclick="removeSong('+s.id+')">ລຶບ</button></small></div>').join(''):'<p class="muted">ລໍຖ້າແຂກເພີ່ມເພງ…</p>';let now=songs.find(x=>x.status==='playing');if(now&&now.id!==current){current=now.id;if(ready){document.querySelector('#empty').style.display='none';player.loadVideoById(now.video_id)}}if(!now){current=null;document.querySelector('#empty').style.display='grid'}}function esc(s){return String(s).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]))}window.removeSong=id=>api('remove',{song_id:id}).catch(alert);function onYouTubeIframeAPIReady(){player=new YT.Player('player',{height:'100%',width:'100%',videoId:'',playerVars:{autoplay:1,controls:1,rel:0},events:{onReady:()=>{ready=true;let now=songs.find(x=>x.status==='playing');if(now){current=now.id;document.querySelector('#empty').style.display='none';player.cueVideoById(now.video_id)}},onStateChange:e=>{if(e.data===YT.PlayerState.ENDED)api('start-next').catch(console.error)},onError:e=>{console.warn('YouTube player error',e.data);document.querySelector('#empty').textContent='ວິດີໂອນີ້ບໍ່ສາມາດຫຼິ້ນໄດ້ — ກະລຸນາຂ້າມເພງ'}}})}window.onYouTubeIframeAPIReady=onYouTubeIframeAPIReady;fetch('/api/rooms/'+room).then(r=>r.json()).then(d=>{document.querySelector('#roomName').textContent=d.name;songs=d.songs;render()});new EventSource('/api/rooms/'+room+'/events').onmessage=e=>{let d=JSON.parse(e.data);if(d.songs){songs=d.songs;render()}};document.querySelector('#play').onclick=()=>{let now=songs.find(x=>x.status==='playing');if(now){if(ready)player.playVideo();return}api('start-next').catch(alert)};document.querySelector('#pause').onclick=()=>{if(ready)player.pauseVideo()};document.querySelector('#skip').onclick=()=>api('skip').catch(alert)</script></body></html>"""
 
 @app.get("/style.css")
 async def style():
