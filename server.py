@@ -17,8 +17,6 @@ from pydantic import BaseModel, Field
 
 DATABASE_URL = os.getenv("DATABASE_URL", "")
 PUBLIC_BASE_URL = os.getenv("PUBLIC_BASE_URL", "").rstrip("/")
-listeners: dict[str, set[asyncio.Queue]] = {}
-
 def db():
     if not DATABASE_URL:
         raise RuntimeError("DATABASE_URL environment variable is required")
@@ -54,12 +52,6 @@ def song_rows(code):
     with db() as c:
         rows = c.execute("SELECT id,title,video_id,guest,status FROM songs WHERE room_code=%s AND status IN ('queued','playing') ORDER BY CASE status WHEN 'playing' THEN 0 ELSE 1 END, id", (code,)).fetchall()
     return [dict(x) for x in rows]
-
-async def broadcast(code):
-    payload = json.dumps({"type":"queue","songs":song_rows(code)}, ensure_ascii=False)
-    for q in list(listeners.get(code, set())):
-        try: q.put_nowait(payload)
-        except asyncio.QueueFull: pass
 
 def host_check(code, token):
     r = room_or_404(code)
@@ -160,24 +152,30 @@ async def add_song(code: str, data: AddSong):
         cur = c.execute("INSERT INTO songs(room_code,title,video_id,guest,created) VALUES(%s,%s,%s,%s,%s) RETURNING id",
                         (code, f"YouTube • {vid}", vid, data.nickname.strip(), time.time()))
         song_id = cur.fetchone()["id"]
-    await broadcast(code)
     return {"ok":True,"id":song_id}
 
 @app.get("/api/rooms/{code}/events")
 async def events(code: str):
     room_or_404(code)
-    q = asyncio.Queue(maxsize=20)
-    listeners.setdefault(code,set()).add(q)
     async def stream():
-        try:
-            yield "data: " + json.dumps({"type":"queue","songs":song_rows(code)},ensure_ascii=False) + "\n\n"
-            while True:
-                try: payload = await asyncio.wait_for(q.get(), timeout=20)
-                except asyncio.TimeoutError: payload = '{"type":"ping"}'
-                yield "data: " + payload + "\n\n"
-        finally:
-            listeners.get(code,set()).discard(q)
-    return StreamingResponse(stream(), media_type="text/event-stream", headers={"Cache-Control":"no-cache","X-Accel-Buffering":"no"})
+        previous = None
+        while True:
+            try:
+                current = json.dumps({"type":"queue","songs":song_rows(code)}, ensure_ascii=False)
+                if current != previous:
+                    yield "data: " + current + "\\n\\n"
+                    previous = current
+                else:
+                    yield "data: {\\"type\\":\\"ping\\"}\\n\\n"
+            except HTTPException:
+                yield "event: room_closed\\ndata: {}\\n\\n"
+                break
+            await asyncio.sleep(3)
+    return StreamingResponse(
+        stream(),
+        media_type="text/event-stream",
+        headers={"Cache-Control":"no-cache","X-Accel-Buffering":"no","Connection":"keep-alive"}
+    )
 
 @app.post("/api/rooms/{code}/skip")
 async def skip_song(code: str, data: HostAction):
@@ -186,7 +184,6 @@ async def skip_song(code: str, data: HostAction):
         c.execute("UPDATE songs SET status='done' WHERE room_code=%s AND status='playing'",(code,))
         nxt = c.execute("SELECT id FROM songs WHERE room_code=%s AND status='queued' ORDER BY id LIMIT 1",(code,)).fetchone()
         if nxt: c.execute("UPDATE songs SET status='playing' WHERE id=%s",(nxt["id"],))
-    await broadcast(code)
     return {"songs":song_rows(code)}
 
 @app.post("/api/rooms/{code}/start-next")
@@ -196,7 +193,6 @@ async def start_next(code: str, data: HostAction):
         c.execute("UPDATE songs SET status='done' WHERE room_code=%s AND status='playing'",(code,))
         nxt=c.execute("SELECT id FROM songs WHERE room_code=%s AND status='queued' ORDER BY id LIMIT 1",(code,)).fetchone()
         if nxt: c.execute("UPDATE songs SET status='playing' WHERE id=%s",(nxt["id"],))
-    await broadcast(code)
     return {"songs":song_rows(code)}
 
 @app.post("/api/rooms/{code}/remove")
@@ -204,14 +200,12 @@ async def remove_song(code: str, data: HostAction):
     host_check(code,data.token)
     if data.song_id is None: raise HTTPException(400,"song_id required")
     with db() as c: c.execute("DELETE FROM songs WHERE id=%s AND room_code=%s",(data.song_id,code))
-    await broadcast(code)
     return {"songs":song_rows(code)}
 
 @app.post("/api/rooms/{code}/close")
 async def close_room(code: str, data: HostAction):
     host_check(code,data.token)
     with db() as c: c.execute("UPDATE rooms SET active=FALSE WHERE code=%s",(code,))
-    await broadcast(code)
     return {"ok":True}
 
 HOME = r"""<!doctype html><html lang="lo"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Nustonic Lao Karaoke</title><link rel="stylesheet" href="/style.css"></head><body><main class="landing"><div class="brand">NUSTONIC <span>♫</span></div><div class="eyebrow">NEW YEAR • MUSIC • FRIENDS</div><h1>ຄືນນີ້…<br><em>ຮ້ອງໃຫ້ສຸດສຽງ!</em></h1><p class="lead">ສ້າງຫ້ອງ Karaoke ແລ້ວແບ່ງ QR Code ໃຫ້ໝູ່ໆ ເພີ່ມເພງຈາກ YouTube ໄດ້ທັນທີ.</p><section class="panel"><label>ຊື່ງານ / ຊື່ຫ້ອງ</label><input id="roomName" value="ງານປີໃໝ່ Nustonic"><button id="create">✦ ສ້າງຫ້ອງ Karaoke</button><div id="msg" class="muted"></div></section><footer>Scan, Add, Sing, Enjoy! · Powered by Nustonic</footer></main><script>document.querySelector('#create').onclick=async()=>{let b=document.querySelector('#create'),m=document.querySelector('#msg');b.disabled=true;m.textContent='ກຳລັງສ້າງຫ້ອງ…';try{let r=await fetch('/api/rooms',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({name:document.querySelector('#roomName').value})});let d=await r.json();if(!r.ok)throw Error(d.detail||'Error');location.href=d.host_url}catch(e){m.textContent=e.message;b.disabled=false}}</script></body></html>"""
