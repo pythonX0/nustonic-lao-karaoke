@@ -24,6 +24,8 @@ Open http://localhost:8000. For phones on the same Wi-Fi, use the computer's LAN
 ## Environment variables
 - `DATABASE_URL` (required): PostgreSQL connection string from Neon. Keep it secret.
 - `PUBLIC_BASE_URL` (recommended in production): public HTTPS URL, without a trailing slash.
+- `ADMIN_PASSWORD` (required for Admin): a strong, unique password. Set it only in the hosting provider's Environment settings; never commit it.
+- `ADMIN_SESSION_SECRET` (required for Admin): a random secret of at least 32 characters. Keep it private and separate from `ADMIN_PASSWORD`.
 
 ## Deploy with Render + Neon
 1. Create a PostgreSQL project in Neon and copy its pooled connection string. Do not commit the connection string to GitHub.
@@ -35,10 +37,17 @@ Open http://localhost:8000. For phones on the same Wi-Fi, use the computer's LAN
 5. Deploy. If you add or change `PUBLIC_BASE_URL` after the first deployment, trigger a redeploy.
 6. Open the Render URL and test creating a room, opening the guest link/QR, adding a song, and host controls.
 
+### Admin dashboard (Phase 7)
+- Open `/admin/login` on the deployed site.
+- Set `ADMIN_PASSWORD` and `ADMIN_SESSION_SECRET` in Render Environment settings before attempting to log in.
+- Admin session cookie is HttpOnly, signed, and expires after 8 hours. Use HTTPS in deployment.
+- The dashboard shows global room/song counts and the latest 50 rooms. Admin can close or reopen a room; it does not display host tokens.
+- Do not switch the production Render service to the development branch until Phase 7 has been reviewed and tested. Use a separate preview service for testing where possible.
+
 Render free web services may sleep after inactivity and have an ephemeral local filesystem. This app stores room and song data in Neon PostgreSQL, not local disk. Free hosting is suitable for testing and small events, but is not an always-on production guarantee. Confirm current limits on Render and Neon before relying on the service.
 
 ## Notes
-- Live queue listeners use in-memory Server-Sent Events connections. A single Render instance is recommended for this MVP; multiple instances would need shared pub/sub.
+- Live queue listeners use Server-Sent Events and poll PostgreSQL for queue changes. This keeps queue state shared across app workers, with database polling overhead for each connected guest/host.
 - YouTube playback is subject to YouTube embed availability, regional restrictions, ads, and copyright rules. Some videos disable embedding and must be skipped manually.
 - This project does not search YouTube. Paste a YouTube URL; no YouTube Data API is used.
 - Use only content you are authorized to play at your event.
