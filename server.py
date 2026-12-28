@@ -14,6 +14,7 @@ import qrcode
 from fastapi import FastAPI, HTTPException, Header, Request
 from fastapi.responses import HTMLResponse, StreamingResponse, Response
 from pydantic import BaseModel, Field
+from admin import router as admin_router
 
 DATABASE_URL = os.getenv("DATABASE_URL", "")
 PUBLIC_BASE_URL = os.getenv("PUBLIC_BASE_URL", "").rstrip("/")
@@ -40,6 +41,7 @@ async def lifespan(app):
     yield
 
 app = FastAPI(title="Nustonic Lao Karaoke", lifespan=lifespan)
+app.include_router(admin_router)
 
 def room_or_404(code):
     with db() as c:
